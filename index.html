@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Punch Gambhir</title>
+<meta name="description" content="A 60-second parody game. Tap the flying faces to punch them.">
+<meta name="theme-color" content="#0d1020">
+<style>
+  :root { --red:#e3262e; --gold:#ffc93c; --ink:#0d1020; --paper:#fff7e6; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--ink); overflow:hidden; overscroll-behavior:none; }
+  body { font-family: "Arial Black", "Helvetica Neue", Arial, sans-serif; color:var(--paper);
+         user-select:none; -webkit-user-select:none; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+
+  #hud { position:fixed; top:0; left:0; right:0; padding:calc(10px + env(safe-area-inset-top)) 14px 0;
+         display:none; pointer-events:none; }
+  #hud .row { display:flex; justify-content:space-between; align-items:flex-start; }
+  #hud .box { background:rgba(13,16,32,.72); border:2px solid var(--gold); border-radius:10px;
+              padding:4px 12px; min-width:84px; text-align:center; }
+  #hud .lbl { font:700 10px/1.2 Arial, sans-serif; letter-spacing:.12em; color:var(--gold); }
+  #hud .val { font-size:28px; line-height:1.1; font-variant-numeric:tabular-nums; }
+  #bar { height:8px; margin-top:8px; background:rgba(255,255,255,.15); border-radius:4px; overflow:hidden; }
+  #barfill { height:100%; width:100%; background:var(--gold); transform-origin:left; }
+  #combo { position:fixed; left:0; right:0; top:calc(96px + env(safe-area-inset-top)); text-align:center;
+           font-size:26px; color:var(--gold); text-shadow:0 3px 0 #000; pointer-events:none; opacity:0;
+           transition:opacity .15s; }
+
+  #mute { position:fixed; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); width:44px; height:44px;
+          border-radius:50%; border:2px solid var(--gold); background:rgba(13,16,32,.8); color:var(--paper);
+          font-size:20px; cursor:pointer; z-index:5; }
+
+  .screen { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:20px;
+            background:rgba(13,16,32,.82); z-index:4; }
+  .card { width:min(420px,100%); text-align:center; }
+  .card img { width:132px; height:132px; border-radius:50%; border:6px solid var(--gold); object-fit:cover;
+              box-shadow:0 8px 0 rgba(0,0,0,.4); }
+  h1 { margin:16px 0 6px; font-size:clamp(34px,10vw,52px); line-height:1; text-transform:uppercase;
+       color:var(--gold); text-shadow:0 4px 0 var(--red), 0 8px 0 rgba(0,0,0,.45); }
+  p { font:400 16px/1.45 Arial, sans-serif; margin:10px 0; }
+  .big { font-size:72px; line-height:1; margin:8px 0 0; color:var(--gold); text-shadow:0 5px 0 var(--red); }
+  .sub { font:700 13px/1.3 Arial, sans-serif; letter-spacing:.12em; text-transform:uppercase; }
+  button.cta { font:inherit; font-size:22px; text-transform:uppercase; color:#fff; background:var(--red);
+               border:0; border-radius:12px; padding:14px 30px; margin:10px 6px 0; cursor:pointer;
+               box-shadow:0 6px 0 #8f1218; }
+  button.cta:active { transform:translateY(4px); box-shadow:0 2px 0 #8f1218; }
+  button.alt { background:#2b3158; box-shadow:0 6px 0 #171b36; }
+  button.alt:active { box-shadow:0 2px 0 #171b36; }
+  .fine { font:400 11px/1.4 Arial, sans-serif; opacity:.6; margin-top:22px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div class="row">
+    <div class="box"><div class="lbl">PUNCHES</div><div class="val" id="score">0</div></div>
+    <div class="box"><div class="lbl">TIME</div><div class="val" id="time">60</div></div>
+  </div>
+  <div id="bar"><div id="barfill"></div></div>
+</div>
+<div id="combo"></div>
+<button id="mute" aria-label="Mute sound">🔊</button>
+
+<div class="screen" id="start">
+  <div class="card">
+    <img src="faceyelena.jpeg" alt="Yelena" width="132" height="132">
+    <h1>Respect Vibh</h1>
+    <p>You have 60 seconds. Tap his face to punch it.<br>Quick hits in a row build a combo.</p>
+    <button class="cta" id="go">Start</button>
+    <p class="fine">respected and fixed </p>
+  </div>
+</div>
+
+<div class="screen" id="end" hidden>
+  <div class="card">
+    <div class="sub">Time's up</div>
+    <div class="big" id="final">0</div>
+    <div class="sub">punches landed</div>
+    <p id="stats"></p>
+    <button class="cta" id="again">Play again</button>
+    <button class="cta alt" id="share">Share score</button>
+    <p class="fine" id="sharemsg"></p>
+  </div>
+</div>
+
+<script>
+(() => {
+  const GAME_SECONDS = 60;
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const face = new Image(); face.src = 'faceyelena.jpeg';
+
+  let W = 0, H = 0, R = 50, dpr = 1;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    R = Math.max(40, Math.min(72, Math.min(W, H) * 0.115));
+  }
+  window.addEventListener('resize', resize); resize();
+
+  /* ---------- sound ---------- */
+  let ac = null, muted = false;
+  try { muted = localStorage.getItem('pg_muted') === '1'; } catch (e) {}
+  $('mute').textContent = muted ? '🔇' : '🔊';
+  $('mute').onclick = () => {
+    muted = !muted; $('mute').textContent = muted ? '🔇' : '🔊';
+    try { localStorage.setItem('pg_muted', muted ? '1' : '0'); } catch (e) {}
+  };
+  function audio() {
+    if (!ac) { const A = window.AudioContext || window.webkitAudioContext; if (A) ac = new A(); }
+    if (ac && ac.state === 'suspended') ac.resume();
+    return ac;
+  }
+  function punchSound(power) {
+    if (muted || !audio()) return;
+    const t = ac.currentTime;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(170 + power * 25, t);
+    o.frequency.exponentialRampToValueAtTime(45, t + 0.14);
+    g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.2);
+    const len = Math.floor(ac.sampleRate * 0.07), buf = ac.createBuffer(1, len, ac.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const n = ac.createBufferSource(), ng = ac.createGain(), f = ac.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = 1800; ng.gain.value = 0.5;
+    n.buffer = buf; n.connect(f).connect(ng).connect(ac.destination); n.start(t);
+  }
+  function whiff() {
+    if (muted || !audio()) return;
+    const t = ac.currentTime, len = Math.floor(ac.sampleRate * 0.12);
+    const buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.sin(Math.PI * i / len);
+    const n = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    f.type = 'bandpass'; f.frequency.value = 900; g.gain.value = 0.12;
+    n.buffer = buf; n.connect(f).connect(g).connect(ac.destination); n.start(t);
+  }
+  function bell(times) {
+    if (muted || !audio()) return;
+    for (let k = 0; k < times; k++) {
+      const t = ac.currentTime + k * 0.28;
+      [820, 1240, 1660].forEach((fr, i) => {
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.type = 'sine'; o.frequency.value = fr;
+        g.gain.setValueAtTime(0.25 / (i + 1), t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+        o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 1);
+      });
+    }
+  }
+
+  /* ---------- state ---------- */
+  let state = 'idle', timeLeft = GAME_SECONDS, score = 0, hits = 0, taps = 0;
+  let combo = 0, bestCombo = 0, lastHit = -9, clock = 0, spawnIn = 0, shake = 0;
+  let faces = [], fx = [], gloves = [], best = 0;
+  try { best = +localStorage.getItem('pg_best') || 0; } catch (e) {}
+  const WORDS = ['BONK!', 'POW!', 'WHAM!', 'THWACK!', 'BAM!', 'OOF!'];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  function spawn() {
+    const g = H * 1.5;
+    const apex = rnd(0.5, 0.82) * H;                 // how high above the bottom edge it rises
+    const x = rnd(R * 1.2, W - R * 1.2);
+    const toCentre = (W / 2 - x) / W;
+    faces.push({
+      x, y: H + R, r: R * rnd(0.9, 1.15),
+      vx: toCentre * W * rnd(0.2, 0.7) + rnd(-0.08, 0.08) * W,
+      vy: -Math.sqrt(2 * g * (apex + R)),
+      rot: rnd(-0.4, 0.4), vr: rnd(-2.5, 2.5), hit: false, flash: 0
+    });
+  }
+
+  function start() {
+    audio();
+    state = 'play'; timeLeft = GAME_SECONDS; score = hits = taps = combo = bestCombo = 0;
+    lastHit = -9; clock = 0; spawnIn = 0.4; faces = []; fx = []; gloves = [];
+    $('start').hidden = true; $('end').hidden = true; $('hud').style.display = 'block';
+    $('score').textContent = '0'; $('combo').style.opacity = 0;
+    bell(1);
+  }
+
+  function finish() {
+    state = 'over'; bell(3);
+    const isBest = score > best;
+    if (isBest) { best = score; try { localStorage.setItem('pg_best', String(best)); } catch (e) {} }
+    $('final').textContent = score;
+    const acc = taps ? Math.round(hits / taps * 100) : 0;
+    $('stats').textContent = `Best combo: ${bestCombo} · Accuracy: ${acc}% · ` +
+      (isBest ? 'New best score' : `Your best: ${best}`);
+    $('sharemsg').textContent = '';
+    $('hud').style.display = 'none'; $('combo').style.opacity = 0;
+    setTimeout(() => { $('end').hidden = false; }, 500);
+  }
+
+  /* ---------- input ---------- */
+  cv.addEventListener('pointerdown', e => {
+    if (state !== 'play') return;
+    e.preventDefault();
+    const x = e.clientX, y = e.clientY;
+    taps++;
+    let target = null, bestD = Infinity;
+    for (const f of faces) {
+      if (f.hit) continue;
+      const d = Math.hypot(f.x - x, f.y - y);
+      if (d < f.r * 1.2 && d < bestD) { bestD = d; target = f; }
+    }
+    gloves.push({ x, y, t: 0, side: x < W / 2 ? -1 : 1 });
+    if (!target) { combo = 0; $('combo').style.opacity = 0; whiff(); return; }
+
+    combo = (clock - lastHit < 1.1) ? combo + 1 : 1;
+    lastHit = clock; bestCombo = Math.max(bestCombo, combo);
+    const mult = combo >= 10 ? 3 : combo >= 5 ? 2 : 1;
+    score += mult; hits++;
+    $('score').textContent = score;
+    if (combo >= 3) { $('combo').textContent = `${combo} HIT COMBO` + (mult > 1 ? `  x${mult}` : ''); $('combo').style.opacity = 1; }
+
+    target.hit = true; target.flash = 1;
+    const dir = target.x - x || rnd(-1, 1);
+    target.vx = Math.sign(dir) * rnd(0.5, 0.9) * W + dir * 6;
+    target.vy = -rnd(0.35, 0.6) * H;
+    target.vr = Math.sign(dir) * rnd(10, 18);
+    shake = Math.min(14, 6 + combo);
+    punchSound(Math.min(combo, 8));
+    if (navigator.vibrate) navigator.vibrate(18);
+
+    fx.push({ kind: 'word', text: WORDS[Math.floor(Math.random() * WORDS.length)], x: target.x, y: target.y - target.r, t: 0, rot: rnd(-0.3, 0.3), pts: mult });
+    fx.push({ kind: 'burst', x, y, t: 0 });
+    for (let i = 0; i < 7; i++) {
+      const a = rnd(0, Math.PI * 2), s = rnd(160, 420);
+      fx.push({ kind: 'star', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 120, t: 0, rot: rnd(0, 6), size: rnd(8, 15) });
+    }
+  }, { passive: false });
+
+  $('go').onclick = start;
+  $('again').onclick = start;
+
+  /* ---------- drawing ---------- */
+  function drawRing() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0d1020'); g.addColorStop(0.6, '#1b2148'); g.addColorStop(1, '#0d1020');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // spotlights
+    for (const sx of [0.18, 0.82]) {
+      const sg = ctx.createRadialGradient(W * sx, -H * 0.05, 0, W * sx, -H * 0.05, H * 0.9);
+      sg.addColorStop(0, 'rgba(255,240,190,.20)'); sg.addColorStop(1, 'rgba(255,240,190,0)');
+      ctx.fillStyle = sg; ctx.fillRect(0, 0, W, H);
+    }
+    // canvas floor
+    const fy = H * 0.8;
+    ctx.fillStyle = '#2a4f9c'; ctx.fillRect(0, fy, W, H - fy);
+    ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fillRect(0, fy, W, 6);
+    // corner posts and ropes
+    const pw = Math.max(14, W * 0.035), top = H * 0.38;
+    ctx.fillStyle = '#c9ccd6';
+    ctx.fillRect(0, top - 14, pw, fy - top + 14); ctx.fillRect(W - pw, top - 14, pw, fy - top + 14);
+    ctx.fillStyle = '#e3262e'; ctx.fillRect(0, top - 14, pw, 22);
+    ctx.fillStyle = '#2f6bff'; ctx.fillRect(W - pw, top - 14, pw, 22);
+    const ropes = ['#e3262e', '#f4f4f4', '#2f6bff'];
+    ropes.forEach((col, i) => {
+      const y = top + 12 + i * (fy - top - 24) / 3;
+      ctx.strokeStyle = col; ctx.lineWidth = 6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(pw, y); ctx.quadraticCurveTo(W / 2, y + 12, W - pw, y); ctx.stroke();
+    });
+  }
+
+  function drawFace(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y); ctx.rotate(f.rot);
+    if (f.hit) ctx.scale(1.12, 0.88);
+    ctx.beginPath(); ctx.arc(0, 0, f.r, 0, Math.PI * 2); ctx.closePath();
+    ctx.save(); ctx.clip();
+    if (face.complete && face.naturalWidth) ctx.drawImage(face, -f.r, -f.r, f.r * 2, f.r * 2);
+    else { ctx.fillStyle = '#c99'; ctx.fill(); }
+    if (f.hit) { ctx.fillStyle = `rgba(227,38,46,${0.25 + 0.35 * f.flash})`; ctx.fillRect(-f.r, -f.r, f.r * 2, f.r * 2); }
+    ctx.restore();
+    ctx.lineWidth = Math.max(3, f.r * 0.09); ctx.strokeStyle = f.hit ? '#e3262e' : '#ffc93c'; ctx.stroke();
+    ctx.restore();
+  }
+
+  function star(x, y, r, rot) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rr = i % 2 ? r * 0.45 : r, a = i * Math.PI / 5;
+      ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+
+  function drawFx(dt) {
+    for (const p of fx) {
+      p.t += dt;
+      if (p.kind === 'star') {
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 900 * dt; p.rot += 8 * dt;
+        ctx.globalAlpha = Math.max(0, 1 - p.t / 0.6); ctx.fillStyle = '#ffc93c';
+        star(p.x, p.y, p.size, p.rot); ctx.globalAlpha = 1;
+      } else if (p.kind === 'burst') {
+        const k = p.t / 0.18; if (k < 1) {
+          ctx.save(); ctx.translate(p.x, p.y); ctx.globalAlpha = 1 - k; ctx.fillStyle = '#fff';
+          ctx.beginPath();
+          for (let i = 0; i < 16; i++) { const rr = (i % 2 ? 0.55 : 1) * R * (0.6 + k), a = i * Math.PI / 8; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+          ctx.closePath(); ctx.fill(); ctx.restore(); ctx.globalAlpha = 1;
+        }
+      } else if (p.kind === 'word') {
+        const k = Math.min(1, p.t / 0.12), a = Math.max(0, 1 - Math.max(0, p.t - 0.45) / 0.3);
+        ctx.save(); ctx.translate(p.x, p.y - p.t * 60); ctx.rotate(p.rot); ctx.scale(0.5 + k * 0.6, 0.5 + k * 0.6);
+        ctx.globalAlpha = a; ctx.font = `900 ${Math.round(R * 0.62)}px "Arial Black", Arial, sans-serif`;
+        ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 8; ctx.strokeStyle = '#0d1020';
+        const txt = p.pts > 1 ? `${p.text} +${p.pts}` : p.text;
+        ctx.strokeText(txt, 0, 0); ctx.fillStyle = '#ffc93c'; ctx.fillText(txt, 0, 0);
+        ctx.restore(); ctx.globalAlpha = 1;
+      }
+    }
+    fx = fx.filter(p => p.t < (p.kind === 'word' ? 0.75 : p.kind === 'star' ? 0.6 : 0.18));
+  }
+
+  function drawGloves(dt) {
+    for (const g of gloves) {
+      g.t += dt;
+      const D = 0.22, k = g.t / D;
+      // fly in fast, hold briefly, pull back
+      const reach = k < 0.3 ? k / 0.3 : 1 - (k - 0.3) / 0.7;
+      const ox = g.side * W * 0.5, oy = H * 0.45;
+      const x = g.x + ox * (1 - reach), y = g.y + oy * (1 - reach);
+      ctx.save(); ctx.translate(x, y); ctx.rotate(g.side * -0.5);
+      if (g.side > 0) ctx.scale(-1, 1);
+      ctx.font = `${Math.round(R * 1.7)}px serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('🥊', 0, 0); ctx.restore();
+    }
+    gloves = gloves.filter(g => g.t < 0.22);
+  }
+
+  /* ---------- loop ---------- */
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawRing();
+
+    if (state === 'play') {
+      clock += dt; timeLeft -= dt;
+      const prog = 1 - Math.max(0, timeLeft) / GAME_SECONDS;      // 0 → 1 through the minute
+      spawnIn -= dt;
+      if (spawnIn <= 0) {
+        const n = Math.random() < 0.15 + prog * 0.35 ? (Math.random() < prog * 0.5 ? 3 : 2) : 1;
+        for (let i = 0; i < n; i++) spawn();
+        spawnIn = rnd(0.75, 1.05) - prog * 0.5;
+      }
+      if (combo && clock - lastHit > 1.1) { combo = 0; $('combo').style.opacity = 0; }
+      $('time').textContent = Math.max(0, Math.ceil(timeLeft));
+      $('barfill').style.transform = `scaleX(${Math.max(0, timeLeft) / GAME_SECONDS})`;
+      $('barfill').style.background = timeLeft < 10 ? '#e3262e' : '#ffc93c';
+      if (timeLeft <= 0) finish();
+    }
+
+    ctx.save();
+    if (shake > 0.3) { ctx.translate(rnd(-shake, shake), rnd(-shake, shake)); shake *= 0.86; } else shake = 0;
+    const speed = state === 'play' ? 1 + (1 - Math.max(0, timeLeft) / GAME_SECONDS) * 0.3 : 1;
+    const g = H * 1.5, sdt = dt * speed;
+    for (const f of faces) {
+      f.vy += g * sdt; f.x += f.vx * sdt; f.y += f.vy * sdt; f.rot += f.vr * sdt;
+      f.flash = Math.max(0, f.flash - dt * 4);
+      if (!f.hit) {                                   // keep un-hit faces on screen horizontally
+        if (f.x < f.r && f.vx < 0) f.vx *= -0.7;
+        if (f.x > W - f.r && f.vx > 0) f.vx *= -0.7;
+      }
+      drawFace(f);
+    }
+    faces = faces.filter(f => f.y < H + f.r * 3 && f.x > -f.r * 3 && f.x < W + f.r * 3);
+    drawFx(dt); drawGloves(dt);
+    ctx.restore();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  /* ---------- share ---------- */
+  function scoreCard() {
+    const s = 1080, c = document.createElement('canvas'); c.width = c.height = s;
+    const x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 0, s); g.addColorStop(0, '#0d1020'); g.addColorStop(1, '#1b2148');
+    x.fillStyle = g; x.fillRect(0, 0, s, s);
+    x.save(); x.beginPath(); x.arc(s / 2, 300, 170, 0, Math.PI * 2); x.clip();
+    x.drawImage(face, s / 2 - 170, 130, 340, 340); x.restore();
+    x.lineWidth = 14; x.strokeStyle = '#ffc93c'; x.beginPath(); x.arc(s / 2, 300, 170, 0, Math.PI * 2); x.stroke();
+    x.textAlign = 'center';
+    x.fillStyle = '#e3262e'; x.font = '900 260px "Arial Black", Arial, sans-serif'; x.fillText(String(score), s / 2 + 6, 758);
+    x.fillStyle = '#ffc93c'; x.fillText(String(score), s / 2, 750);
+    x.fillStyle = '#fff7e6'; x.font = '900 56px "Arial Black", Arial, sans-serif';
+    x.fillText('PUNCHES IN 60 SECONDS', s / 2, 850);
+    x.font = '700 40px Arial, sans-serif'; x.fillStyle = '#ffc93c';
+    x.fillText('Punch Yelena · ' + location.host, s / 2, 960);
+    return new Promise(res => c.toBlob(res, 'image/png'));
+  }
+
+  $('share').onclick = async () => {
+    const text = `I landed ${score} punches in 60 seconds in Punch Gambhir. Can you beat that?`;
+    const url = location.href.split('#')[0];
+    try {
+      const blob = await scoreCard();
+      const file = new File([blob], 'punch-gambhir-score.png', { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], text: `${text} ${url}` }); return;
+      }
+      if (navigator.share) { await navigator.share({ text, url }); return; }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click();
+      try { await navigator.clipboard.writeText(`${text} ${url}`); $('sharemsg').textContent = 'Score card downloaded. Caption copied to clipboard.'; }
+      catch (e) { $('sharemsg').textContent = 'Score card downloaded.'; }
+    } catch (e) {
+      if (e && e.name !== 'AbortError') $('sharemsg').textContent = 'Sharing is not available in this browser.';
+    }
+  };
+})();
+</script>
+</body>
+</html>
